@@ -1,38 +1,68 @@
 """
-ARKHAN GUARDIAN - Supervisor perpetuo independiente v2.0
-Vigila y resucita TODOS los componentes de ARKHAN 24/7.
+ARKHAN GUARDIAN - Supervisor perpetuo independiente v3.0
+=======================================================
+Vigila y resucita el servidor llama.cpp de ARKHAN 24/7.
 Se ejecuta separado de ARKHAN — si ARKHAN muere, lo revive.
-
-Paths reales detectados:
-  ARKHAN core: D:\ARKHAN\arkhan
-  Dashboard:   http://localhost:7000
-  Ollama:      http://127.0.0.1:11434
+Funciona en Windows y Linux.
 """
 import os
 import sys
 import time
 import json
 import shutil
-import socket
+import platform
 import subprocess
 import threading
 import psutil
+import yaml
 from pathlib import Path
 from datetime import datetime
 
-# ── CONFIG ────────────────────────────────────────────────────────
-ARKHAN_DIR   = r"D:\ARKHAN\arkhan"
-PYTHON_EXE   = sys.executable
-LOG_FILE     = r"D:\ARKHAN_SISTEMA\logs\guardian.log"
-STATE_FILE   = r"D:\ARKHAN_SISTEMA\guardian\state.json"
-DASHBOARD_PORT = 7000
-OLLAMA_URL     = "http://127.0.0.1:11434"
-CHECK_INTERVAL = 30  # segundos entre checks
-MAX_RETRIES    = 3   # intentos antes de esperar más
+# Directorio base: donde esta el proyecto (un nivel arriba de guardian/)
+GUARDIAN_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = GUARDIAN_DIR.parent
+
+# ── CARGAR CONFIG ─────────────────────────────────────────────────
+def load_guardian_config() -> dict:
+    """Carga la configuracion desde config.yaml del proyecto."""
+    config_path = PROJECT_DIR / "config.yaml"
+    if config_path.exists():
+        with open(config_path, "r", encoding="utf-8") as f:
+            return yaml.safe_load(f)
+    # Configuracion por defecto si no existe config.yaml
+    return {
+        "server": {"port": 7777, "executable": "llama-server"},
+        "model": {"path": "arkhan_kernel.gguf"},
+        "guardian": {
+            "check_interval": 30,
+            "max_retries": 3,
+            "log_directory": "logs",
+        },
+        "ollama": {"enabled": False, "url": "http://127.0.0.1:11434"},
+    }
+
+
+CONFIG = load_guardian_config()
+IS_WINDOWS = platform.system() == "Windows"
+
+# Rutas derivadas de config
+PYTHON_EXE = sys.executable
+LOG_DIR = PROJECT_DIR / CONFIG.get("guardian", {}).get("log_directory", "logs")
+LOG_FILE = LOG_DIR / "guardian.log"
+STATE_FILE = GUARDIAN_DIR / "state.json"
+SERVER_PORT = CONFIG.get("server", {}).get("port", 7777)
+OLLAMA_ENABLED = CONFIG.get("ollama", {}).get("enabled", False)
+OLLAMA_URL = CONFIG.get("ollama", {}).get("url", "http://127.0.0.1:11434")
+CHECK_INTERVAL = CONFIG.get("guardian", {}).get("check_interval", 30)
+MAX_RETRIES = CONFIG.get("guardian", {}).get("max_retries", 3)
+
+# Crear directorio de logs
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
 
 # ── LOGGER ────────────────────────────────────────────────────────
 def log(msg: str, level: str = "INFO"):
-    ts  = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     out = f"[{ts}] [{level}] {msg}"
     print(out)
     try:
@@ -44,21 +74,40 @@ def log(msg: str, level: str = "INFO"):
 
 # ── ESTADO PERSISTENTE ────────────────────────────────────────────
 def load_state() -> dict:
-    if Path(STATE_FILE).exists():
+    if STATE_FILE.exists():
         try:
-            return json.loads(Path(STATE_FILE).read_text(encoding="utf-8"))
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
         except Exception:
             pass
     return {}
 
+
 def save_state(state: dict):
-    Path(STATE_FILE).write_text(
-        json.dumps(state, indent=2, default=str), encoding="utf-8"
-    )
+    try:
+        STATE_FILE.write_text(
+            json.dumps(state, indent=2, default=str), encoding="utf-8"
+        )
+    except Exception:
+        pass
 
 
 # ── CHECKS DE SALUD ───────────────────────────────────────────────
+def check_llama_server() -> bool:
+    """Verifica si el servidor llama.cpp responde en el puerto configurado."""
+    try:
+        import urllib.request
+        with urllib.request.urlopen(
+            f"http://localhost:{SERVER_PORT}/health", timeout=5
+        ) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def check_ollama() -> bool:
+    """Verifica si Ollama responde (solo si esta habilitado)."""
+    if not OLLAMA_ENABLED:
+        return True  # Si no esta habilitado, no es un fallo
     try:
         import urllib.request
         with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=5) as r:
@@ -66,13 +115,6 @@ def check_ollama() -> bool:
     except Exception:
         return False
 
-def check_dashboard() -> bool:
-    try:
-        conn = socket.create_connection(("127.0.0.1", DASHBOARD_PORT), timeout=3)
-        conn.close()
-        return True
-    except Exception:
-        return False
 
 def is_pid_alive(pid: int) -> bool:
     try:
@@ -82,19 +124,26 @@ def is_pid_alive(pid: int) -> bool:
 
 
 # ── ACCIONES DE REINICIO ──────────────────────────────────────────
+def kill_process_by_name(name: str):
+    """Mata un proceso por nombre, compatible con Windows y Linux."""
+    for proc in psutil.process_iter(["name", "pid"]):
+        try:
+            if proc.info["name"] and name.lower() in proc.info["name"].lower():
+                proc.terminate()
+                log(f"Proceso {proc.info['name']} (PID {proc.info['pid']}) terminado", "HEAL")
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
+
 def restart_ollama() -> bool:
+    """Reinicia Ollama (solo si esta habilitado en config)."""
+    if not OLLAMA_ENABLED:
+        return True
+
     log("Reiniciando Ollama...", "HEAL")
 
     # Matar procesos ollama existentes
-    for proc_name in ("ollama.exe", "ollama_llama_server.exe"):
-        try:
-            subprocess.run(
-                ["taskkill", "/F", "/IM", proc_name],
-                capture_output=True, timeout=5
-            )
-        except Exception:
-            pass
-
+    kill_process_by_name("ollama")
     time.sleep(3)
 
     ollama_path = shutil.which("ollama")
@@ -103,30 +152,56 @@ def restart_ollama() -> bool:
         return False
 
     try:
-        proc = subprocess.Popen(
-            [ollama_path, "serve"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
-        )
-        # Esperar hasta 20s
+        kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if IS_WINDOWS:
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
+        proc = subprocess.Popen([ollama_path, "serve"], **kwargs)
         for _ in range(20):
             time.sleep(1)
             if check_ollama():
-                log(f"Ollama reiniciado (PID {proc.pid}) ✓", "HEAL")
+                log(f"Ollama reiniciado (PID {proc.pid})", "HEAL")
                 return True
-        log("Ollama arrancó pero no responde", "WARN")
+        log("Ollama arranco pero no responde", "WARN")
         return False
     except Exception as e:
         log(f"Error reiniciando Ollama: {e}", "ERROR")
         return False
 
 
-def restart_arkhan(state: dict) -> bool:
-    log("Reiniciando ARKHAN...", "HEAL")
+def find_server_executable() -> str:
+    """Encuentra el ejecutable de llama-server."""
+    configured = CONFIG.get("server", {}).get("executable", "llama-server")
+
+    # Ruta absoluta
+    if Path(configured).is_absolute() and Path(configured).exists():
+        return configured
+
+    # Relativa al proyecto
+    candidates = []
+    if IS_WINDOWS:
+        candidates.append(PROJECT_DIR / f"{configured}.exe")
+    candidates.append(PROJECT_DIR / configured)
+
+    for c in candidates:
+        if c.exists():
+            return str(c)
+
+    # En PATH
+    exe_name = f"{configured}.exe" if IS_WINDOWS and not configured.endswith(".exe") else configured
+    found = shutil.which(exe_name)
+    if found:
+        return found
+
+    return configured
+
+
+def restart_llama_server(state: dict) -> bool:
+    """Reinicia el servidor llama.cpp."""
+    log("Reiniciando servidor llama.cpp...", "HEAL")
 
     # Matar instancia anterior si la conocemos
-    old_pid = state.get("arkhan_pid")
+    old_pid = state.get("server_pid")
     if old_pid and is_pid_alive(old_pid):
         try:
             psutil.Process(old_pid).terminate()
@@ -134,63 +209,94 @@ def restart_arkhan(state: dict) -> bool:
         except Exception:
             pass
 
-    # Verificar que Ollama está vivo antes de arrancar ARKHAN
-    if not check_ollama():
-        log("Ollama caído — reiniciando primero", "WARN")
-        if not restart_ollama():
-            log("No se pudo levantar Ollama — abortando reinicio de ARKHAN", "ERROR")
-            return False
-        time.sleep(3)
+    server_exe = find_server_executable()
+    model_path_str = CONFIG.get("model", {}).get("path", "arkhan_kernel.gguf")
+    model_path = Path(model_path_str)
+    if not model_path.is_absolute():
+        model_path = PROJECT_DIR / model_path
 
-    main_py = Path(ARKHAN_DIR) / "main.py"
-    if not main_py.exists():
-        log(f"main.py no encontrado en {ARKHAN_DIR}", "ERROR")
+    if not model_path.exists():
+        log(f"Modelo no encontrado: {model_path}", "ERROR")
         return False
 
+    if not Path(server_exe).exists() and not shutil.which(server_exe):
+        log(f"llama-server no encontrado: {server_exe}", "ERROR")
+        return False
+
+    server_cfg = CONFIG.get("server", {})
+    cmd = [
+        server_exe,
+        "-m", str(model_path),
+        "--port", str(SERVER_PORT),
+        "-c", str(server_cfg.get("context_size", 8192)),
+        "--batch-size", str(server_cfg.get("batch_size", 512)),
+        "--ubatch-size", str(server_cfg.get("batch_size", 512)),
+        "--n-gpu-layers", str(server_cfg.get("gpu_layers", 0)),
+        "--threads", str(server_cfg.get("threads", 4)),
+    ]
+
     try:
-        log_out = open(r"D:\ARKHAN_SISTEMA\logs\arkhan_stdout.log", "a")
-        proc = subprocess.Popen(
-            [PYTHON_EXE, str(main_py)],
-            cwd=ARKHAN_DIR,
-            stdout=log_out,
-            stderr=log_out,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
-        )
-        state["arkhan_pid"] = proc.pid
-        state["arkhan_started"] = datetime.now().isoformat()
+        log_out = open(LOG_DIR / "llama_server.log", "a", encoding="utf-8")
+        kwargs = {"stdout": log_out, "stderr": log_out}
+        if IS_WINDOWS:
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
+        proc = subprocess.Popen(cmd, **kwargs)
+        state["server_pid"] = proc.pid
+        state["server_started"] = datetime.now().isoformat()
         save_state(state)
-        log(f"ARKHAN reiniciado (PID {proc.pid}) ✓", "HEAL")
-        return True
+
+        # Esperar a que el servidor responda
+        for _ in range(60):
+            time.sleep(1)
+            if check_llama_server():
+                log(f"Servidor llama.cpp reiniciado (PID {proc.pid})", "HEAL")
+                return True
+            if proc.poll() is not None:
+                log(f"Servidor termino inesperadamente (codigo: {proc.returncode})", "ERROR")
+                return False
+
+        log("Servidor arranco pero no responde despues de 60s", "WARN")
+        return False
     except Exception as e:
-        log(f"Error reiniciando ARKHAN: {e}", "ERROR")
+        log(f"Error reiniciando servidor: {e}", "ERROR")
         return False
 
 
 # ── GUARDIAN PRINCIPAL ────────────────────────────────────────────
 class ArkhanGuardian:
     def __init__(self):
-        self.state        = load_state()
-        self._running     = True
-        self._retries     = {"ollama": 0, "arkhan": 0}
-        self._last_restart = {"ollama": 0, "arkhan": 0}
-        self._total_restarts = {"ollama": 0, "arkhan": 0}
+        self.state = load_state()
+        self._running = True
+        self._retries = {"server": 0, "ollama": 0}
+        self._last_restart = {"server": 0, "ollama": 0}
+        self._total_restarts = {"server": 0, "ollama": 0}
+
+        # Limpiar PIDs obsoletos al iniciar
+        old_pid = self.state.get("server_pid")
+        if old_pid and not is_pid_alive(old_pid):
+            log(f"PID anterior {old_pid} ya no existe, limpiando estado", "INFO")
+            self.state.pop("server_pid", None)
+            save_state(self.state)
 
     def start(self):
         log("=" * 60)
-        log("  ARKHAN GUARDIAN v2.0 — INICIANDO")
-        log(f"  ARKHAN dir: {ARKHAN_DIR}")
+        log("  ARKHAN GUARDIAN v3.0 - INICIANDO")
+        log(f"  Proyecto:   {PROJECT_DIR}")
         log(f"  Python:     {PYTHON_EXE}")
+        log(f"  Servidor:   localhost:{SERVER_PORT}")
+        log(f"  Ollama:     {'habilitado' if OLLAMA_ENABLED else 'deshabilitado'}")
         log(f"  Check cada: {CHECK_INTERVAL}s")
         log("=" * 60)
 
-        # Asegurarse de que los procesos clave estén corriendo al inicio
-        if not check_ollama():
-            log("Ollama no responde al arrancar Guardian — iniciando...", "HEAL")
+        # Asegurarse de que los servicios estan corriendo al inicio
+        if OLLAMA_ENABLED and not check_ollama():
+            log("Ollama no responde al arrancar Guardian", "HEAL")
             restart_ollama()
 
-        if not check_dashboard():
-            log("Dashboard no responde al arrancar Guardian — iniciando ARKHAN...", "HEAL")
-            restart_arkhan(self.state)
+        if not check_llama_server():
+            log("Servidor llama.cpp no responde al arrancar Guardian", "HEAL")
+            restart_llama_server(self.state)
 
         # Hilo de monitoreo
         t = threading.Thread(target=self._monitor_loop, daemon=False)
@@ -213,8 +319,9 @@ class ArkhanGuardian:
     def _monitor_loop(self):
         while self._running:
             try:
-                self._check_ollama()
-                self._check_arkhan()
+                if OLLAMA_ENABLED:
+                    self._check_ollama()
+                self._check_server()
             except Exception as e:
                 log(f"Error inesperado en monitor: {e}", "ERROR")
             time.sleep(CHECK_INTERVAL)
@@ -228,7 +335,6 @@ class ArkhanGuardian:
             self._retries["ollama"] += 1
             log(f"Ollama no responde (intento {self._retries['ollama']}/{MAX_RETRIES})", "WARN")
             now = time.time()
-            # Backoff: esperar 2 min después del 3er fallo
             cooldown = 120 if self._retries["ollama"] > MAX_RETRIES else 0
             if now - self._last_restart["ollama"] > cooldown:
                 if restart_ollama():
@@ -239,48 +345,52 @@ class ArkhanGuardian:
                     self.state["ollama_healthy"] = False
         save_state(self.state)
 
-    def _check_arkhan(self):
-        # Verificar PID guardado
-        pid = self.state.get("arkhan_pid")
+    def _check_server(self):
+        """Verifica que el servidor llama.cpp este corriendo."""
+        alive = check_llama_server()
+
+        # Tambien verificar el PID si lo tenemos
+        pid = self.state.get("server_pid")
         pid_alive = is_pid_alive(pid) if pid else False
 
-        # Verificar que el dashboard responde
-        dash_alive = check_dashboard()
-
-        if pid_alive and dash_alive:
-            self._retries["arkhan"] = 0
-            self.state["arkhan_healthy"] = True
+        if alive:
+            self._retries["server"] = 0
+            self.state["server_healthy"] = True
+            save_state(self.state)
             return
 
-        # Si el PID vive pero el dashboard no responde — posiblemente colgado
-        if pid_alive and not dash_alive:
-            log("ARKHAN corre pero el dashboard no responde — puede estar colgado", "WARN")
-            self._retries["arkhan"] += 1
-            if self._retries["arkhan"] >= 2:
-                log("Forzando reinicio de ARKHAN por dashboard colgado", "HEAL")
+        # Servidor no responde
+        if pid_alive and not alive:
+            log("Servidor llama.cpp corre pero no responde al health check", "WARN")
+            self._retries["server"] += 1
+            if self._retries["server"] >= 2:
+                log("Forzando reinicio del servidor por falta de respuesta", "HEAL")
                 try:
                     psutil.Process(pid).terminate()
                 except Exception:
                     pass
                 time.sleep(3)
-                if restart_arkhan(self.state):
-                    self._total_restarts["arkhan"] += 1
-        elif not pid_alive:
-            log("ARKHAN no está corriendo", "WARN")
-            self._retries["arkhan"] += 1
+                if restart_llama_server(self.state):
+                    self._total_restarts["server"] += 1
+        elif not pid_alive and not alive:
+            log("Servidor llama.cpp no esta corriendo", "WARN")
+            self._retries["server"] += 1
             now = time.time()
-            cooldown = 120 if self._retries["arkhan"] > MAX_RETRIES else 10
-            if now - self._last_restart["arkhan"] > cooldown:
-                if restart_arkhan(self.state):
-                    self._total_restarts["arkhan"] += 1
-                    self._last_restart["arkhan"] = now
+            cooldown = 120 if self._retries["server"] > MAX_RETRIES else 10
+            if now - self._last_restart["server"] > cooldown:
+                if restart_llama_server(self.state):
+                    self._total_restarts["server"] += 1
+                    self._last_restart["server"] = now
 
+        self.state["server_healthy"] = alive
         save_state(self.state)
 
     def _print_report(self):
+        server_status = "OK" if check_llama_server() else "CAIDO"
+        ollama_status = "OK" if check_ollama() else "CAIDO" if OLLAMA_ENABLED else "N/A"
         log("-" * 40)
-        log(f"  Reinicios totales — Ollama: {self._total_restarts['ollama']}  ARKHAN: {self._total_restarts['arkhan']}")
-        log(f"  Ollama: {'✓' if check_ollama() else '✗'}  Dashboard: {'✓' if check_dashboard() else '✗'}")
+        log(f"  Reinicios — Servidor: {self._total_restarts['server']}  Ollama: {self._total_restarts['ollama']}")
+        log(f"  Servidor: {server_status}  Ollama: {ollama_status}")
         log("-" * 40)
 
 
