@@ -1,9 +1,9 @@
 @echo off
-title ARKHAN Guardian
+title ARKHAN Guardian v3.0
 color 0A
-echo ARKHAN Guardian - Supervisor Perpetuo
+echo ARKHAN Guardian v3.0 - Supervisor Perpetuo
 echo ==========================================
-echo Logs: D:\ARKHAN_SISTEMA\logs\guardian.log
 echo.
-"C:\Python314\python.exe" D:\ARKHAN_SISTEMA\guardian\guardian.py
+cd /d "%~dp0\.."
+python guardian\guardian.py
 pause
