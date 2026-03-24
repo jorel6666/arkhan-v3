@@ -1,19 +1,38 @@
 @echo off
-title ARKHAN V3 GOD MODE
+title ARKHAN V3 - Modo Soberano
 color 0A
+cd /d "%~dp0"
 echo ========================================
-echo    ?? ARKHAN V3 KERNEL - GOD MODE ??
+echo    ARKHAN V3 KERNEL - MODO SOBERANO
 echo ========================================
 echo.
-echo Verificando memoria virtual...
-echo Configurado: 32GB Swap en D:\
+
+REM Verificar que Python esta instalado
+python --version >nul 2>&1
+if %errorlevel% neq 0 (
+    echo [ERROR] Python no encontrado. Instala Python 3.10+
+    pause
+    exit /b 1
+)
+
+REM Verificar dependencias
+python -c "import yaml" >nul 2>&1
+if %errorlevel% neq 0 (
+    echo [AVISO] Instalando dependencias...
+    pip install -r requirements.txt
+)
+
+REM Verificar modelo
+if not exist "arkhan_kernel.gguf" (
+    echo [ERROR] Modelo no encontrado: arkhan_kernel.gguf
+    echo         Descargalo de: https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF
+    pause
+    exit /b 1
+)
+
+echo [OK] Verificaciones completadas
 echo.
-echo Iniciando servidor neuronal...
-start /B llama-server.exe -m arkhan_kernel.gguf --port 7777 -c 8192 --batch-size 512 --ubatch-size 512 --n-gpu-layers 0 --threads 4 --low-vram
-timeout /t 3 >nul
+echo Iniciando Arkhan...
 echo.
-echo ? Servidor listo en http://localhost:7777
-echo.
-echo Para usar Arkhan, ejecuta: python ARKHAN_V3_KERNEL.py
-echo.
-cmd /k
+python ARKHAN_V3_KERNEL.py
+pause

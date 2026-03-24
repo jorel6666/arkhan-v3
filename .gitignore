@@ -1,4 +1,4 @@
-﻿*.gguf
+*.gguf
 *.exe
 *.zip
 *.7z
@@ -8,3 +8,10 @@ venv/
 .env
 .DS_Store
 Thumbs.db
+data/chromadb/
+logs/
+node_modules/
+dist/
+*.db
+instance/
+.env

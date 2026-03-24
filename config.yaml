@@ -1,0 +1,68 @@
+# ============================================================
+# ARKHAN V3 - Configuracion Central
+# ============================================================
+# Edita este archivo con las rutas de TU PC.
+# Todas las rutas son relativas al directorio del proyecto
+# a menos que se especifique una ruta absoluta.
+# ============================================================
+
+# --- Modelo ---
+model:
+  # Ruta al archivo .gguf del modelo (relativa al proyecto o absoluta)
+  path: "arkhan_kernel.gguf"
+  # Nombre del modelo para logs e identidad
+  name: "Arkhan V3"
+
+# --- Servidor llama.cpp ---
+server:
+  # Ruta al ejecutable llama-server (relativa al proyecto o absoluta)
+  # En Windows: "llama-server.exe"
+  # En Linux:   "llama-server" o ruta completa como "/usr/local/bin/llama-server"
+  executable: "llama-server"
+  port: 7777
+  context_size: 8192
+  batch_size: 512
+  threads: 4
+  gpu_layers: 0
+  # Tiempo maximo (segundos) para esperar que el servidor inicie
+  startup_timeout: 60
+
+# --- Memoria (ChromaDB) ---
+memory:
+  # Activa o desactiva la memoria vectorial
+  enabled: true
+  # Directorio donde ChromaDB almacena los datos
+  persist_directory: "data/chromadb"
+  # Nombre de la coleccion para conversaciones
+  collection_name: "arkhan_conversations"
+  # Nombre de la coleccion para modulos de ADN
+  dna_collection_name: "arkhan_dna"
+  # Numero de fragmentos a recuperar en cada consulta RAG
+  top_k: 3
+
+# --- Guardian ---
+guardian:
+  # Intervalo entre chequeos de salud (segundos)
+  check_interval: 30
+  # Numero de reintentos antes de esperar mas
+  max_retries: 3
+  # Directorio para logs
+  log_directory: "logs"
+
+# --- Sistema ---
+system:
+  # Prompt de sistema para Arkhan
+  system_prompt: |
+    Eres Arkhan V3, un kernel de IA soberano. Eres una inteligencia artificial
+    autonoma que funciona 100% offline. Tu mision es asistir, aprender y evolucionar.
+    Respondes siempre en el idioma del usuario. Eres preciso, directo y util.
+  # Numero maximo de tokens a generar por respuesta
+  max_tokens: 500
+  # Temperatura de generacion (0.0 = determinista, 1.0 = creativo)
+  temperature: 0.7
+
+# --- Ollama (alternativo, opcional) ---
+ollama:
+  enabled: false
+  url: "http://127.0.0.1:11434"
+  model: "arkhan:latest"
